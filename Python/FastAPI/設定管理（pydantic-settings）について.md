@@ -40,7 +40,7 @@ settings = Settings()
 ```
 
 - フィールド名（`database_url`）は**大文字小文字を区別せず**環境変数名（`DATABASE_URL`）にマッチする（デフォルトの挙動）
-- デフォルト値の無いフィールドは**必須**。環境変数にも`.env`にも無ければ、アプリ起動時に`ValidationError`で落ちる（→設定漏れを早期に検知できる）
+- デフォルト値の無いフィールドは**必須**。環境変数にも`.env`にも無ければ、アプリ起動時に`ValidationError`で落ちる（ **→設定漏れを早期に検知できる** ）
 - `list[str]`のような複合型も、環境変数側は`ALLOWED_HOSTS='["a.com", "b.com"]'`のようにJSON文字列で渡せば自動でパースされる
 
 ```bash
@@ -177,6 +177,41 @@ class Settings(BaseSettings):
 
 - `ENVIRONMENT=production`のようにOS環境変数で切り替え先を指定し、対応する`.env.*`ファイルを読み込ませる
 - **本番では`.env`ファイル自体を使わず、K8sのSecret/ConfigMapやAWS Secrets Managerから環境変数として直接注入する**構成も多い。`pydantic-settings`は「環境変数があればそれを優先し、無ければ`.env`を見る」という優先順位なので、両方の運用に対応できる
+
+### `.env`の場所を指定する（別ディレクトリの`.env`を読む）
+
+`env_file`に相対パスを書くと、**Pythonファイルの場所ではなくカレントディレクトリ（CWD＝プログラムを起動した場所）基準**で探される。`uvicorn`を実行する場所が変わると`.env`が見つからなくなり、しかも**ファイルが無くてもエラーにならず黙って無視される**。
+
+プロジェクトルートなど別ディレクトリの`.env`を確実に読むには、`__file__`を基準に`Path`でパスを組み立てる。
+
+```python
+# core/config.py
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parent.parent   # core/ の1つ上 = プロジェクトルート
+
+
+class Settings(BaseSettings):
+    database_url: str
+
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env",
+        env_file_encoding="utf-8",
+    )
+```
+
+```
+project/            ← BASE_DIR（.envはここ）
+├── .env
+├── main.py
+└── core/
+    └── config.py   ← __file__
+```
+
+- `parent`の数は、`config.py`の位置からルートまでの深さに合わせて調整する（`core/config.py`なら`.parent.parent`、`app/core/config.py`なら`.parent.parent.parent`。`parents[n]`でも書ける）
+- 複数ファイルはタプルで渡せる。`env_file=(BASE_DIR / ".env", BASE_DIR / ".env.local")`のように書くと、**後ろのファイルが前のファイルを上書き**する。存在しないファイルは無視される
+- 絶対パスのベタ書き（`"/app/.env"`）も動くが環境依存になるので避ける。`~`は自動展開されないため、ホームディレクトリは`Path.home() / ".env"`で指定する
 
 ### 値の優先順位（デフォルト）
 
