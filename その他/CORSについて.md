@@ -1,4 +1,105 @@
 ## CORS（Cross-Origin Resource Sharing）
+
+### まず全体像（図で理解する）
+
+#### 1. 一言でいうと
+- **ブラウザが「別オリジンのレスポンスは、サーバーが許可していない限りJavaScriptに渡さない」というルール(SOP)を持っていて、サーバーが「このオリジンならOK」と伝える仕組みがCORS**
+- 例え: ブラウザ = 「受付の警備員」、サーバー = 「荷物の送り主」、JavaScript = 「受取人」
+  - 警備員(ブラウザ)は、見知らぬ他所の送り主(別オリジン)の荷物(レスポンス)は、送り主の「この人に渡してOK」というメモ(`Access-Control-Allow-Origin`)がない限り、受取人(JavaScript)に渡さない
+  - ルールを決めているのは警備員(ブラウザ)で、メモを書くのは送り主(サーバー)
+
+#### 2. 「同じオリジン」か「別オリジン」か
+~~~
+基準: https://app.example.com:443/index.html   （:443 は https の既定ポートなので省略可）
+       └─┬─┘ └──────┬──────┘ └┬┘
+       スキーム      ホスト    ポート      ← この3つが全部同じなら「同一オリジン」
+
+https://app.example.com/other.html      → 同一オリジン  ✅（パスが違うだけ）
+http://app.example.com/                 → 別オリジン    ❌（スキームが違う）
+https://api.example.com/                → 別オリジン    ❌（ホストが違う）
+https://app.example.com:8443/           → 別オリジン    ❌（ポートが違う）
+~~~
+
+#### 3. CORSがない/ある場合の流れ（simple request の例）
+~~~
+【サーバーが許可していない場合】
+ ブラウザ(https://foo.example のJS)              サーバー(https://bar.other)
+   │  GET /data  Origin: https://foo.example  ───────▶│
+   │                                                   │ （リクエストは普通に処理される）
+   │◀────── 200 OK  + データ  （Access-Control-Allow-Originなし）
+   │
+   ✖ ブラウザ「許可のメモがない」→ JSにはレスポンスを渡さず、コンソールにCORSエラーを出す
+
+【サーバーが許可している場合】
+   │  GET /data  Origin: https://foo.example  ───────▶│
+   │◀────── 200 OK  + データ
+   │         Access-Control-Allow-Origin: https://foo.example
+   │
+   ✅ ブラウザ「メモと一致」→ JSにレスポンスを渡す
+~~~
+- ポイント: **リクエストはサーバーに届いている**。ブラウザが止めるのは「JSがレスポンスを読むこと」
+  - なので「CORSエラー = サーバーに届いていない」とは限らない。サーバーのログには残っていることが多い
+
+#### 4. preflight が必要かの判定フロー
+~~~
+fetch / XHR でクロスオリジンにリクエスト
+        │
+        ▼
+ メソッドは GET / HEAD / POST のどれか？ ──いいえ──┐
+        │はい                                      │
+        ▼                                          │
+ 独自ヘッダーや Authorization ヘッダーを付けている？ ──はい──┤
+        │いいえ                                    │
+        ▼                                          │
+ Content-Type が form形式 / text/plain 以外？ ──はい──┤
+ （e.g. application/json）                         │
+        │いいえ                                    │
+        ▼                                          ▼
+  simple request                            preflight が必要
+  （そのまま送信）                        （先に OPTIONS を送る）
+~~~
+- よくある落とし穴: `fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: ... })` は **POSTでもpreflightになる**
+
+#### 5. preflight ありのときの流れ
+~~~
+ ブラウザ(https://foo.example のJS)                    サーバー(https://bar.other)
+   │
+   │ ① 「この条件で本番リクエスト送っていい？」（preflight）
+   │  OPTIONS /doc
+   │  Origin: https://foo.example
+   │  Access-Control-Request-Method: POST
+   │  Access-Control-Request-Headers: content-type, x-pingother ───▶│
+   │                                                                  │
+   │ ② 「いいよ」（※2xxで返す。Cookie等の認証情報は付かない）        │
+   │◀──  204 No Content
+   │      Access-Control-Allow-Origin: https://foo.example
+   │      Access-Control-Allow-Methods: POST, GET, OPTIONS
+   │      Access-Control-Allow-Headers: X-PINGOTHER, Content-Type
+   │      Access-Control-Max-Age: 86400   ← この間はpreflightを省略(キャッシュ)
+   │
+   │ ③ 本番リクエスト
+   │  POST /doc   Origin: https://foo.example ─────────────────────▶│
+   │                                                                  │
+   │ ④ 本番レスポンス（ここにも Allow-Origin が必要！）               │
+   │◀──  200 OK
+   │      Access-Control-Allow-Origin: https://foo.example
+   ▼
+ ②が許可していない/2xxでない場合は、③の本番リクエスト自体が送られない
+~~~
+
+#### 6. エラーから原因を探す早見表
+| ブラウザに出る症状 | よくある原因 | 対処 |
+|---|---|---|
+| `No 'Access-Control-Allow-Origin' header is present` | サーバーがヘッダーを返していない（preflightか本番どちらか） | 本番レスポンスにも `Access-Control-Allow-Origin` を付ける |
+| `Response to preflight request doesn't pass access control check` | preflight(OPTIONS)が失敗している（404/405/401/3xxなど、または`Allow-*`が不足） | OPTIONSを2xxで返す。認証より前で処理。`Allow-Methods`/`Allow-Headers`を確認 |
+| `Request header field xxx is not allowed by Access-Control-Allow-Headers` | 使ったヘッダーが `Allow-Headers` にない | 該当ヘッダーを `Allow-Headers` に追加 |
+| `Credential is not supported if the CORS header 'Access-Control-Allow-Origin' is '*'` | `credentials: 'include'` なのに `Allow-Origin: *` | 特定のオリジンを返す + `Allow-Credentials: true` |
+| `redirected ... disallowed for cross-origin requests that require preflight` | preflight先がリダイレクトされる | リダイレクトされないURLを直接叩く（末尾スラッシュ、http/https） |
+| レスポンスは取れるが特定のヘッダーが `undefined` | `Expose-Headers` に含まれていない | `Access-Control-Expose-Headers` に追加 |
+
+---
+
+### 詳細
 - **https://developer.mozilla.org/ja/docs/Web/HTTP/CORS**
 - SOP(Same-Origin Policy、同一オリジンポリシー)は、あるオリジンのスクリプトが別オリジンのリソース（レスポンス）を読み取ることを制限するブラウザの仕組みで、CORSはそれを**サーバー側が明示的に許可するための仕組み**
   - **Origin = スキーム(http/https) + ホスト + ポート** の組み合わせ。どれか1つでも違えば別オリジン
