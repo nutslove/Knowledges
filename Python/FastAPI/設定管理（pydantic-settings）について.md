@@ -29,8 +29,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "My API"
     debug: bool = False
-    database_url: str                  # デフォルト値なし → 必須（環境変数に無いと起動時エラー）
-    secret_key: str
+    database_url: str # デフォルト値なし → 必須（環境変数に無いと起動時エラー）
+    secret_key: str # デフォルト値なし → 必須（database_urlと同様）
     allowed_hosts: list[str] = ["localhost"]
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
