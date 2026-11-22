@@ -50,6 +50,43 @@ SECRET_KEY=super-secret
 DEBUG=true
 ```
 
+### `model_config`とは
+
+`model_config`は、**Pydantic v2のモデルクラスの振る舞いを設定するための特別なクラス属性**（名前は固定）。フィールドとは別に、「このモデルをどう動かすか」をクラス側に書いておく場所。
+
+- Pydantic v1では内部クラス`class Config:`に書いていたが、**v2では`model_config = ...`に変わった**
+- フィールドではないので、型アノテーション（`: str`など）は付けず、単に`=`で代入する
+- `BaseSettings`では、`.env`の場所や環境変数名の扱いなど**設定の読み込み方**を指定するのに使う
+
+書き方は2通りある。
+
+```python
+# ① SettingsConfigDict を使う（TypedDictなので、IDEでキーの補完・型チェックが効く。推奨）
+model_config = SettingsConfigDict(env_file=".env")
+
+# ② 普通のdictで書く（動作は同じ。6章の例）
+model_config = {"env_nested_delimiter": "__"}
+```
+
+`BaseSettings`でよく使うキー:
+
+| キー | 意味 |
+|---|---|
+| `env_file` | 読み込む`.env`ファイルのパス（5章のように環境ごとに切り替えも可） |
+| `env_file_encoding` | `.env`ファイルの文字コード |
+| `env_prefix` | 環境変数名の接頭辞（例: `env_prefix="APP_"`なら`APP_DATABASE_URL`にマッチ） |
+| `env_nested_delimiter` | ネストした設定の区切り文字（6章参照。例: `__`） |
+| `case_sensitive` | 環境変数名の大文字小文字を区別するか（デフォルトは`False`） |
+| `extra` | 未定義のキー（`.env`内の余分な変数など）の扱い。`ignore` / `forbid` / `allow`。**`BaseSettings`のデフォルトは`forbid`**（下記参照） |
+
+> [!NOTE]
+> 通常の`BaseModel`でも`model_config = ConfigDict(...)`として同様に使える。`SettingsConfigDict`は`ConfigDict`を継承したもので、環境変数まわりのキーが追加されている。
+
+> [!WARNING]
+> **`extra`のデフォルトは`forbid`**。`.env`ファイルに`Settings`で定義していないキーがあると`ValidationError`になる（複数アプリで`.env`を共有している場合などに詰まりがち）。
+> - 対象は`.env`の中身のみ。OSの環境変数にある無関係な変数（`PATH`など）は`forbid`でも無視される
+> - Pydantic v1と同じ挙動にしたい場合は`extra="ignore"`にする。ただし、**変数名のタイプミスがエラーにならず、デフォルト値のまま動いてしまう**点には注意
+
 ---
 
 ## 3. `Depends`経由で使う（キャッシュ付き）
@@ -147,6 +184,9 @@ class Settings(BaseSettings):
 2. `.env`ファイルの値
 3. `Settings`クラスに書いたデフォルト値
 
+> [!NOTE]
+> 厳密には、`Settings(database_url="...")`のように**インスタンス化時に直接渡した引数（init引数）が最優先**で、その次が環境変数。さらに`.env`とデフォルト値の間には`secrets_dir`のファイルも入る（`init引数 > 環境変数 > .env > secretsディレクトリ > デフォルト値`）。
+
 ---
 
 ## 6. ネストした設定（グループ化）
@@ -197,6 +237,7 @@ settings.secret_key.get_secret_value()
 ## ポイントまとめ
 
 - 環境変数/`.env`からの設定読み込みは`pydantic-settings`の`BaseSettings`が定番（Pydantic v2では別パッケージ、インポート元に注意）
+- 読み込み方（`.env`のパス・prefix・ネスト区切りなど）は`model_config`（`SettingsConfigDict`）で指定する。Pydantic v1の`class Config`に相当
 - デフォルト値の無いフィールドは必須になり、**設定漏れを起動時に検知**できるのが利点
 - `@lru_cache`を付けた`get_settings()`を`Depends`経由で使うと、リクエストごとの再読込を避けつつテスト時の差し替え（[テスト（TestClient）について](テスト（TestClient）について.md)）もしやすい
 - `.env`は開発用途、本番は環境変数を直接注入（K8s Secret等）という組み合わせがよくある。優先順位は「OS環境変数 > `.env` > デフォルト値」
