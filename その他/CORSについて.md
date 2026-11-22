@@ -21,71 +21,65 @@ https://app.example.com:8443/           → 別オリジン    ❌（ポート�
 ~~~
 
 #### 3. CORSがない/ある場合の流れ（simple request の例）
-~~~
-【サーバーが許可していない場合】
- ブラウザ(https://foo.example のJS)              サーバー(https://bar.other)
-   │  GET /data  Origin: https://foo.example  ───────▶│
-   │                                                   │ （リクエストは普通に処理される）
-   │◀────── 200 OK  + データ  （Access-Control-Allow-Originなし）
-   │
-   ✖ ブラウザ「許可のメモがない」→ JSにはレスポンスを渡さず、コンソールにCORSエラーを出す
-
-【サーバーが許可している場合】
-   │  GET /data  Origin: https://foo.example  ───────▶│
-   │◀────── 200 OK  + データ
-   │         Access-Control-Allow-Origin: https://foo.example
-   │
-   ✅ ブラウザ「メモと一致」→ JSにレスポンスを渡す
-~~~
+```mermaid
+sequenceDiagram
+    participant B as ブラウザ (foo.example のJS)
+    participant S as サーバー (bar.other)
+    B->>S: GET /data (Origin: https://foo.example)
+    Note right of S: リクエストは普通に処理される
+    alt サーバーが許可していない場合
+        S-->>B: 200 OK + データ (Allow-Origin ヘッダーなし)
+        Note over B: ❌ 許可のメモなし → JSにレスポンスを渡さない / CORSエラー
+    else サーバーが許可している場合
+        S-->>B: 200 OK + データ / Access-Control-Allow-Origin: https://foo.example
+        Note over B: ✅ メモと一致 → JSにレスポンスを渡す
+    end
+```
 - ポイント: **リクエストはサーバーに届いている**。ブラウザが止めるのは「JSがレスポンスを読むこと」
   - なので「CORSエラー = サーバーに届いていない」とは限らない。サーバーのログには残っていることが多い
 
 #### 4. preflight が必要かの判定フロー
-~~~
-fetch / XHR でクロスオリジンにリクエスト
-        │
-        ▼
- メソッドは GET / HEAD / POST のどれか？ ──いいえ──┐
-        │はい                                      │
-        ▼                                          │
- 独自ヘッダーや Authorization ヘッダーを付けている？ ──はい──┤
-        │いいえ                                    │
-        ▼                                          │
- Content-Type が form形式 / text/plain 以外？ ──はい──┤
- （e.g. application/json）                         │
-        │いいえ                                    │
-        ▼                                          ▼
-  simple request                            preflight が必要
-  （そのまま送信）                        （先に OPTIONS を送る）
-~~~
+上から順に確認して、**1つでも「はい」があれば preflight あり**、全部「いいえ」なら preflight なし（simple request）
+
+| | 質問 | はい の場合 |
+|---|---|---|
+| Q1 | メソッドが `PUT` / `DELETE` / `PATCH` など、`GET` `HEAD` `POST` **以外**？ | preflight あり |
+| Q2 | `Authorization` や独自ヘッダー（`X-xxx`）を**付けている**？ | preflight あり |
+| Q3 | `Content-Type` が `application/json` など、**form形式・text/plain 以外**？ | preflight あり |
+| | 全部「いいえ」 | preflight **なし**（そのまま送信） |
+
+- 具体例
+
+| リクエスト | preflight |
+|---|---|
+| `GET /users`（ヘッダーなし） | なし |
+| `POST /login`（form形式の送信） | なし |
+| `POST /users`（`Content-Type: application/json`） | **あり**（Q3） |
+| `GET /users`（`Authorization: Bearer ...` つき） | **あり**（Q2） |
+| `DELETE /users/1` | **あり**（Q1） |
+
 - よくある落とし穴: `fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: ... })` は **POSTでもpreflightになる**
 
 #### 5. preflight ありのときの流れ
-~~~
- ブラウザ(https://foo.example のJS)                    サーバー(https://bar.other)
-   │
-   │ ① 「この条件で本番リクエスト送っていい？」（preflight）
-   │  OPTIONS /doc
-   │  Origin: https://foo.example
-   │  Access-Control-Request-Method: POST
-   │  Access-Control-Request-Headers: content-type, x-pingother ───▶│
-   │                                                                  │
-   │ ② 「いいよ」（※2xxで返す。Cookie等の認証情報は付かない）        │
-   │◀──  204 No Content
-   │      Access-Control-Allow-Origin: https://foo.example
-   │      Access-Control-Allow-Methods: POST, GET, OPTIONS
-   │      Access-Control-Allow-Headers: X-PINGOTHER, Content-Type
-   │      Access-Control-Max-Age: 86400   ← この間はpreflightを省略(キャッシュ)
-   │
-   │ ③ 本番リクエスト
-   │  POST /doc   Origin: https://foo.example ─────────────────────▶│
-   │                                                                  │
-   │ ④ 本番レスポンス（ここにも Allow-Origin が必要！）               │
-   │◀──  200 OK
-   │      Access-Control-Allow-Origin: https://foo.example
-   ▼
- ②が許可していない/2xxでない場合は、③の本番リクエスト自体が送られない
-~~~
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as ブラウザ (foo.example のJS)
+    participant S as サーバー (bar.other)
+    Note over B,S: まず確認 (preflight): この条件で本番リクエストを送っていい？
+    B->>S: OPTIONS /doc / Origin: https://foo.example / Access-Control-Request-Method: POST / Access-Control-Request-Headers: content-type, x-pingother
+    Note right of S: Cookie等の認証情報は付かない
+    alt 許可しない場合 (2xx以外 / Allow-Methods・Allow-Headers が不足)
+        S-->>B: 4xx など
+        Note over B: ❌ 本番リクエストは送られず CORSエラー
+    else 許可する場合
+        S-->>B: 204 No Content / Allow-Origin: https://foo.example / Allow-Methods: POST, GET, OPTIONS / Allow-Headers: X-PINGOTHER, Content-Type / Max-Age: 86400
+        Note over B,S: Max-Age の間はpreflightを省略 (キャッシュ)
+        B->>S: POST /doc (本番リクエスト)
+        S-->>B: 200 OK / Access-Control-Allow-Origin: https://foo.example
+        Note over B: ✅ 本番レスポンスにも Allow-Origin が必要
+    end
+```
 
 #### 6. エラーから原因を探す早見表
 | ブラウザに出る症状 | よくある原因 | 対処 |
